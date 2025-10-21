@@ -1,27 +1,34 @@
 #include <WiFi.h>
 #include <ESPAsyncWebServer.h>
 #include <AsyncTCP.h>
+#include "SPIFFS.h"
 
 // === Pin definitions ===
 #define IR_PIN 27
 
 // === Wi-Fi Access Point settings ===
 const char* ssid = "AffectionHub";
-const char* password = "hugtime";
+const char* password = "12345678";
 
 // === Game state variables ===
-int hugCount = 0;           // 0–3 hugs
-int affectionStacks = 0;    // main counter
-int stamina = 1000;         // 0–1000 stamina
+int hugCount = 0;
+int affectionStacks = 0;
+float stamina = 1000.0f;
 bool irActive = false;
 
+// === Hotdog Buff ===
+bool hotdogActive = false;
+unsigned long hotdogStart = 0;
+
 // === Timers ===
-unsigned long lastUpdate = 0;
+unsigned long lastTick = 0;
+unsigned long lastBroadcast = 0;
 
 // === Web server and WebSocket ===
 AsyncWebServer server(80);
 AsyncWebSocket ws("/ws");
 
+// === HTML Page ===
 String htmlPage = R"rawliteral(
 <!DOCTYPE html>
 <html lang="en">
@@ -31,131 +38,335 @@ String htmlPage = R"rawliteral(
 <title>Status Panel</title>
 <style>
 body {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 100vh;
-  background-color: #f5f5f5;
-  margin: 0;
-  font-family: Arial, sans-serif;
-  gap: 20px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  min-height:100vh;
+  background:#f5f5f5;
+  margin:0;
+  font-family:Arial, sans-serif;
+  gap:20px;
 }
-.top-section { display: flex; align-items: flex-end; gap: 20px; position: relative; }
-.square-wrapper { position: relative; width: 120px; aspect-ratio: 1 / 1; border: 2px solid #000; overflow: hidden; cursor: pointer; transition: filter 0.2s ease; }
-.square-wrapper:hover img { filter: brightness(80%); }
-.square-wrapper img { width: 100%; height: 100%; object-fit: cover; }
-.counter { position: absolute; bottom: 5px; right: 10px; font-size: 36px; font-weight: bold; color: white; -webkit-text-stroke: 1px black; text-shadow: 0 0 4px rgba(0, 0, 0, 0.6); pointer-events: none; z-index: 5; }
-.hug-text { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); margin-top: 4px; font-size: 16px; font-weight: bold; color: #333; pointer-events: none; }
-.poof { position: absolute; top: 50%; left: 50%; pointer-events: none; transform: translate(-50%, -50%); overflow: visible; }
-.poof span { position: absolute; font-size: 18px; opacity: 0; animation: floatUp 1s ease-out forwards; }
+
+.top-section {
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:15px;
+  position:relative;
+}
+
+.square-row {
+  display:flex;
+  align-items:flex-end;
+  gap:20px;
+}
+
+.square-wrapper {
+  position:relative;
+  width:120px;
+  aspect-ratio:1/1;
+  border:2px solid #000;
+  overflow:hidden;
+  cursor:pointer;
+  transition:filter .2s ease;
+}
+.square-wrapper:hover img { filter:brightness(80%); }
+.square-wrapper img { width:100%; height:100%; object-fit:cover; }
+
+.counter {
+  position:absolute;
+  bottom:5px;
+  right:10px;
+  font-size:36px;
+  font-weight:bold;
+  color:white;
+  -webkit-text-stroke:1px black;
+  text-shadow:0 0 4px rgba(0,0,0,.6);
+}
+.hug-text {
+  position:absolute;
+  top:100%;
+  left:50%;
+  transform:translateX(-50%);
+  margin-top:4px;
+  font-size:16px;
+  font-weight:bold;
+  color:#333;
+}
+
+.abilities {
+  display:flex;
+  justify-content:center;
+  gap:15px;
+}
+.ability-square {
+  position:relative;
+  width:90px;
+  aspect-ratio:1/1;
+  border:2px solid #000;
+  background:#eaeaea;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+}
+.ability-label {
+  position:absolute;
+  bottom:5px;
+  right:8px;
+  font-weight:bold;
+  font-size:20px;
+}
+
+.bar {
+  height:20px;
+  width:600px;
+  border:2px solid #000;
+  background:#ccc;
+  position:relative;
+  overflow:hidden;
+}
+.bar-fill {
+  position:absolute;
+  left:0;
+  top:0;
+  height:100%;
+  background:green;
+  transition:width .2s linear;
+}
+.bar-text {
+  position:absolute;
+  inset:0;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  font-weight:bold;
+  color:white;
+  -webkit-text-stroke:.5px black;
+}
+
+/* Hearts and sparkles (original style) */
+.poof {
+  position:absolute;
+  left:0;
+  top:0;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+}
+.poof span {
+  position:absolute;
+  font-size:18px;
+  opacity:0;
+  animation:floatUp 1000ms ease-out forwards;
+  filter: drop-shadow(0 0 4px rgba(255, 90, 130, 0.8));
+}
+.poof span.heart { color:#ff4d88; }
+.poof span.sparkle { color:#ffd166; }
+
 @keyframes floatUp {
-  0% { transform: translate(0, 0) scale(1); opacity: 1; }
-  50% { transform: translate(var(--x), var(--y)) scale(1.3); opacity: 1; }
-  100% { transform: translate(var(--x), calc(var(--y) - 30px)) scale(0.8); opacity: 0; }
+  0%   { transform: translate(0, 0) scale(1); opacity: 0; }
+  10%  { opacity: 1; }
+  50%  { transform: translate(var(--x), var(--y)) scale(1.2); opacity: 1; }
+  100% { transform: translate(calc(var(--x)), calc(var(--y) - 30px)) scale(0.9); opacity: 0; }
 }
-.abilities { display: flex; justify-content: center; gap: 15px; align-items: flex-end; }
-.ability-square { position: relative; width: 90px; aspect-ratio: 1 / 1; border: 2px solid #000; background-color: #eaeaea; display: flex; justify-content: center; align-items: center; }
-.ability-label { position: absolute; bottom: 5px; right: 8px; font-weight: bold; font-size: 20px; pointer-events: none; }
-.bar { height: 20px; width: 600px; border: 2px solid #000; background-color: #ccc; position: relative; overflow: hidden; }
-.bar-fill { position: absolute; left: 0; top: 0; height: 100%; background-color: green; transition: width 0.2s linear; z-index: 1; }
-.bar-text { position: absolute; width: 100%; height: 100%; display: flex; justify-content: center; align-items: center; font-weight: bold; color: white; -webkit-text-stroke: 0.5px black; text-shadow: 0 0 3px rgba(0, 0, 0, 0.6); pointer-events: none; z-index: 2; }
-.tooltip { position: fixed; background: rgba(0, 0, 0, 1); color: white; padding: 10px 14px; border-radius: 6px; pointer-events: none; opacity: 0; transition: opacity 0.15s ease; font-size: 14px; max-width: 220px; z-index: 100; }
-.tooltip-header { font-weight: bold; font-size: 16px; margin-bottom: 4px; }
+
+/* New: hotdog container below stamina bar */
+.hotdog-container {
+  width:600px;
+  display:flex;
+  justify-content:flex-end;
+  align-items:center;
+  pointer-events:none;
+}
+#hotdogSquare {
+  width:60px;
+  height:60px;
+  border:2px solid #000;
+  background:#eaeaea;
+  display:none;
+  justify-content:center;
+  align-items:center;
+}
+#hotdogSquare img { width:100%; height:100%; object-fit:cover; }
+#hotdogTimer {
+  position:absolute;
+  bottom:2px;
+  right:5px;
+  font-weight:bold;
+  font-size:14px;
+  color:white;
+  -webkit-text-stroke:.5px black;
+  text-shadow:0 0 3px rgba(0,0,0,.6);
+}
 </style>
 </head>
 <body>
-<div id="tooltip" class="tooltip"></div>
+
 <div class="top-section">
-  <div class="square-wrapper" id="square" data-header="Affection Stacks" data-desc="Used to cast affection skills.<br>(Every 3 hugs grants 1 AS)">
-    <img src="https://i.imgur.com/ZHAgz7G.png" alt="Main Square" />
-    <div class="counter" id="asCounter">0</div>
-    <div class="hug-text" id="hugText">(0/3 hugs)</div>
+  <div class="square-row">
+    <div class="square-wrapper" id="square">
+      <img src="/hug.png" alt="Main Square" />
+      <div class="counter" id="asCounter">0</div>
+      <div class="hug-text" id="hugText">(0/3 hugs)</div>
+      <div class="poof" id="poof"></div>
+    </div>
+
+    <div class="abilities">
+      <div class="ability-square"><div class="ability-label">Q</div></div>
+      <div class="ability-square"><div class="ability-label">W</div></div>
+      <div class="ability-square"><div class="ability-label">E</div></div>
+      <div class="ability-square"><div class="ability-label">R</div></div>
+    </div>
   </div>
-  <div class="abilities">
-    <div class="ability-square"><div class="ability-label">Q</div></div>
-    <div class="ability-square"><div class="ability-label">W</div></div>
-    <div class="ability-square"><div class="ability-label">E</div></div>
-    <div class="ability-square"><div class="ability-label">R</div></div>
+
+  <div class="bar stamina" id="staminaBar">
+    <div class="bar-fill" id="barFill"></div>
+    <div class="bar-text" id="barText">1000/1000</div>
+  </div>
+
+  <div class="hotdog-container">
+    <div id="hotdogSquare">
+      <img src="/hotdog.png" alt="Hotdog Buff" />
+      <div id="hotdogTimer">10</div>
+    </div>
   </div>
 </div>
-<div class="bar stamina">
-  <div class="bar-fill" id="barFill"></div>
-  <div class="bar-text" id="barText">1000/1000</div>
-</div>
+
 <script>
 let socket = new WebSocket(`ws://${window.location.host}/ws`);
+let lastAffection = 0;
+let hotdogUiActive = false;
+
+// === Heart Poof ===
+function burstHearts() {
+  const poof = document.getElementById("poof");
+  const N = 14;
+  for (let i = 0; i < N; i++) {
+    const span = document.createElement("span");
+    const isHeart = i % 2 === 0;
+    span.textContent = isHeart ? "♥" : "✨";
+    span.className = isHeart ? "heart" : "sparkle";
+    span.style.left = "50%";
+    span.style.top  = "50%";
+    span.style.transform = "translate(-50%, -50%)";
+    span.style.setProperty("--x", (Math.random() - 0.5) * 80 + "px");
+    span.style.setProperty("--y", (-20 - Math.random() * 50) + "px");
+    poof.appendChild(span);
+    setTimeout(() => span.remove(), 1000);
+  }
+}
+
+// === WebSocket updates ===
 socket.onmessage = (event) => {
   const data = JSON.parse(event.data);
   document.getElementById("asCounter").textContent = data.affection;
   document.getElementById("hugText").textContent = `(${data.hugs}/3 hugs)`;
   document.getElementById("barFill").style.width = (data.stamina / 10) + "%";
   document.getElementById("barText").textContent = `${data.stamina}/1000`;
+
+  if (data.affection > lastAffection) burstHearts();
+  lastAffection = data.affection;
+
+  // hotdog UI
+  const hotdog = document.getElementById("hotdogSquare");
+  const timer = document.getElementById("hotdogTimer");
+  if (data.hotdog) {
+    hotdog.style.display = "flex";
+    timer.textContent = data.time;
+    hotdogUiActive = true;
+  } else if (hotdogUiActive) {
+    hotdog.style.display = "none";
+    hotdogUiActive = false;
+  }
 };
 </script>
 </body>
 </html>
 )rawliteral";
 
-// Send updates to all clients
+// === Broadcast Game State ===
 void broadcastState() {
-  String json = "{\"hugs\":" + String(hugCount) +
-                ",\"affection\":" + String(affectionStacks) +
-                ",\"stamina\":" + String(stamina) + "}";
+  int timeLeft = 0;
+  if (hotdogActive) {
+    unsigned long elapsed = (millis() - hotdogStart) / 1000;
+    timeLeft = 10 - elapsed;
+    if (timeLeft <= 0) {
+      hotdogActive = false;
+      timeLeft = 0;
+    }
+  }
+
+  String json = "{";
+  json += "\"hugs\":" + String(hugCount) + ",";
+  json += "\"affection\":" + String(affectionStacks) + ",";
+  json += "\"stamina\":" + String((int)stamina) + ",";
+  json += "\"hotdog\":" + String(hotdogActive ? "true" : "false") + ",";
+  json += "\"time\":" + String(timeLeft);
+  json += "}";
   ws.textAll(json);
 }
 
 void setup() {
-  pinMode(IR_PIN, INPUT);
   Serial.begin(115200);
+  pinMode(IR_PIN, INPUT_PULLUP);
 
-  // Start Access Point
+  if (!SPIFFS.begin(true)) {
+    Serial.println("❌ SPIFFS Mount Failed");
+    return;
+  }
+
   WiFi.softAP(ssid, password);
   Serial.println("Access Point started!");
-  Serial.print("IP: ");
   Serial.println(WiFi.softAPIP());
 
-  // WebSocket handler
-  ws.onEvent([](AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {});
+  ws.onEvent([](AsyncWebSocket*, AsyncWebSocketClient*, AwsEventType, void*, uint8_t*, size_t){});
   server.addHandler(&ws);
 
-  // Serve HTML
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
     request->send(200, "text/html", htmlPage);
   });
-
+  server.serveStatic("/", SPIFFS, "/");
   server.begin();
 }
 
 void loop() {
   ws.cleanupClients();
-
   unsigned long now = millis();
-  if (now - lastUpdate >= 1000 / 30) { // ~30fps logic tick
-    lastUpdate = now;
+
+  if (now - lastTick >= 33) {
+    float dt = (now - lastTick) / 1000.0f;
+    lastTick = now;
 
     int sensorValue = digitalRead(IR_PIN);
-    bool detected = (sensorValue == LOW); // adjust if needed
+    bool detected = (sensorValue == LOW);
 
-    if (detected && !irActive) {
-      irActive = true;
+    if (detected && !irActive && stamina >= 99.0f) {
       hugCount++;
       if (hugCount >= 3) {
         hugCount = 0;
         affectionStacks++;
       }
-    } else if (!detected && irActive) {
-      irActive = false;
+      Serial.println("💖 Hug registered");
+    } else if (detected && !irActive && stamina < 99.0f) {
+      Serial.println("⛔ Not enough stamina for hug.");
     }
+    irActive = detected;
 
-    // Update stamina
-    if (detected) {
-      stamina -= 33.0 / 30.0;
-    } else {
-      stamina += 3.0 / 30.0;
-    }
+    if (detected) stamina -= 99.0f * dt;
+    else stamina += 33.0f * dt;
     stamina = constrain(stamina, 0, 1000);
 
+    if (stamina <= 0 && !hotdogActive) {
+      hotdogActive = true;
+      hotdogStart = now;
+      Serial.println("🌭 Hotdog buff activated!");
+    }
+  }
+
+  if (now - lastBroadcast >= 200) {
+    lastBroadcast = now;
     broadcastState();
   }
 }
