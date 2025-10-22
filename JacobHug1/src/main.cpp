@@ -6,7 +6,7 @@
 // === Pin definitions ===
 #define IR_PIN 27
 #define RELAY1_PIN 14
-#define RELAY2_PIN 15
+#define RELAY2_PIN 13
 
 // === Wi-Fi Access Point settings ===
 const char* ssid = "AffectionHub";
@@ -54,8 +54,15 @@ body {
 .square-row { display:flex; align-items:flex-end; gap:20px; }
 
 .square-wrapper {
-  position:relative; width:120px; aspect-ratio:1/1; border:2px solid #000;
-  overflow:hidden; cursor:pointer; transition:filter .2s ease;
+  position:relative;
+  height:120px;
+  width:120px;
+  aspect-ratio:1/1;
+  border:2px solid #000;
+  cursor:pointer;
+  transition:filter .2s ease;
+  z-index:1;
+  overflow: visible;
 }
 .square-wrapper:hover img { filter:brightness(80%); }
 .square-wrapper img { width:100%; height:100%; object-fit:cover; }
@@ -66,18 +73,59 @@ body {
 }
 .hug-text {
   position:absolute; top:100%; left:50%; transform:translateX(-50%);
-  margin-top:4px; font-size:16px; font-weight:bold; color:#333;
+  margin-top:4px; font-size:16px; font-weight:bold; color:#333; width: 100px; margin-left: 17px;
+}
+
+/* === Tooltip === */
+.tooltip {
+  position:absolute;
+  bottom:110%;
+  left:50%;
+  transform:translateX(-50%) translateY(4px);
+  background:rgba(0,0,0,0.85);
+  color:white;
+  padding:6px 10px;
+  border-radius:6px;
+  font-size:14px;
+  white-space:nowrap;
+  opacity:0;
+  pointer-events:none;
+  z-index:10;
+  transition:opacity 0.2s ease, transform 0.2s ease;
+}
+.square-wrapper:hover .tooltip,
+.ability-square:hover .tooltip {
+  opacity:1;
+  transform:translateX(-50%) translateY(-4px); overflow: visible;
 }
 
 .abilities { display:flex; justify-content:center; gap:15px; }
 .ability-square {
-  position:relative; width:90px; aspect-ratio:1/1; border:2px solid #000;
-  background:#eaeaea; display:flex; justify-content:center; align-items:center;
+  position:relative;
+  width:90px;
+  aspect-ratio:1/1;
+  border:2px solid #000;
+  background:#eaeaea;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  cursor:pointer;
+  z-index:1;
 }
-.ability-label { position:absolute; bottom:5px; right:8px; font-weight:bold; font-size:20px; }
+.ability-square img {
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  transition:filter .2s ease;
+}
+.ability-square:hover img { filter:brightness(80%); }
+.ability-label {
+  position:absolute; bottom:5px; right:8px; font-weight:bold; font-size:20px; color:white; -webkit-text-stroke:.5px black;
+}
 
+/* === Progress bar === */
 .bar {
-  height:20px; width:600px; border:2px solid #000; background:#ccc; position:relative; overflow:hidden;
+  height:20px; width:600px; border:2px solid #000; background:#ccc; position:relative; overflow:hidden; margin-top: 10px;
 }
 .bar-fill {
   position:absolute; left:0; top:0; height:100%; background:green; transition:width .2s linear;
@@ -87,24 +135,7 @@ body {
   font-weight:bold; color:white; -webkit-text-stroke:.5px black;
 }
 
-/* Hearts and sparkles */
-.poof { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
-.poof span {
-  position:absolute; font-size:18px; opacity:0;
-  animation:floatUp 1000ms ease-out forwards;
-  filter:drop-shadow(0 0 4px rgba(255,90,130,0.8));
-}
-.poof span.heart { color:#ff4d88; }
-.poof span.sparkle { color:#ffd166; }
-
-@keyframes floatUp {
-  0%{transform:translate(0,0)scale(1);opacity:0;}
-  10%{opacity:1;}
-  50%{transform:translate(var(--x),var(--y))scale(1.2);opacity:1;}
-  100%{transform:translate(calc(var(--x)),calc(var(--y) - 30px))scale(0.9);opacity:0;}
-}
-
-/* Hotdog box below stamina bar */
+/* === Hotdog UI === */
 .hotdog-container {
   width:600px;
   display:flex;
@@ -112,7 +143,7 @@ body {
   align-items:center;
 }
 #hotdogSquare {
-  position:relative;  /* ✅ makes timer anchor inside */
+  position:relative;
   width:60px;
   height:60px;
   border:2px solid #000;
@@ -128,32 +159,70 @@ body {
   font-weight:bold; font-size:14px; color:white;
   -webkit-text-stroke:.5px black; text-shadow:0 0 3px rgba(0,0,0,.6);
 }
+
+/* === Hearts and Sparkles === */
+.poof { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
+.poof span {
+  position:absolute; font-size:18px; opacity:0;
+  animation:floatUp 1000ms ease-out forwards;
+  filter:drop-shadow(0 0 4px rgba(255,90,130,0.8));
+}
+.poof span.heart { color:#ff4d88; }
+.poof span.sparkle { color:#ffd166; }
+
+@keyframes floatUp {
+  0%{transform:translate(0,0)scale(1);opacity:0;}
+  10%{opacity:1;}
+  50%{transform:translate(var(--x),var(--y))scale(1.2);opacity:1;}
+  100%{transform:translate(calc(var(--x)),calc(var(--y) - 30px))scale(0.9);opacity:0;}
+}
 </style>
 </head>
 <body>
 
 <div class="top-section">
   <div class="square-row">
+    <!-- === Main Hug Square === -->
     <div class="square-wrapper" id="square">
       <img src="/hug.png" alt="Main Square" />
+      <div class="tooltip">Affection Energy</div>
       <div class="counter" id="asCounter">0</div>
       <div class="hug-text" id="hugText">(0/3 hugs)</div>
       <div class="poof" id="poof"></div>
     </div>
 
+    <!-- === Abilities === -->
     <div class="abilities">
-      <div class="ability-square"><div class="ability-label">Q</div></div>
-      <div class="ability-square"><div class="ability-label">W</div></div>
-      <div class="ability-square"><div class="ability-label">E</div></div>
-      <div class="ability-square"><div class="ability-label">R</div></div>
+      <div class="ability-square">
+        <img src="/q.png" alt="Q Ability" />
+        <div class="tooltip">Balcony Smoke Break</div>
+        <div class="ability-label">Q</div>
+      </div>
+      <div class="ability-square">
+        <img src="/w.png" alt="W Ability" />
+        <div class="tooltip">Circle K Run</div>
+        <div class="ability-label">W</div>
+      </div>
+      <div class="ability-square">
+        <img src="/e.png" alt="E Ability" />
+        <div class="tooltip">Talking in an Italian Accent for 2 min</div>
+        <div class="ability-label">E</div>
+      </div>
+      <div class="ability-square">
+        <img src="/r.png" alt="R Ability" />
+        <div class="tooltip">Platonic Jork</div>
+        <div class="ability-label">R</div>
+      </div>
     </div>
   </div>
 
+  <!-- === Stamina Bar === -->
   <div class="bar stamina">
     <div class="bar-fill" id="barFill"></div>
     <div class="bar-text" id="barText">1000/1000</div>
   </div>
 
+  <!-- === Hotdog Buff === -->
   <div class="hotdog-container">
     <div id="hotdogSquare">
       <img src="/hotdog.png" alt="Hotdog Buff" />
@@ -295,7 +364,6 @@ void loop() {
       digitalWrite(RELAY2_PIN, HIGH);
     }
 
-    // keep relays ON for 2s, then OFF
     if (hotdogActive) {
       unsigned long elapsed = now - hotdogStart;
       if (elapsed >= 10000) {
